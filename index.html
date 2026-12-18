@@ -153,6 +153,80 @@
       display: block;
       background-color: #f5f3ef;
     }
+
+    #pwaInstallSheet {
+      position: fixed;
+      inset: 0;
+      display: none;
+      align-items: center;
+      justify-content: center;
+      background: rgba(26, 25, 24, 0.48);
+      backdrop-filter: blur(2px);
+      z-index: 30;
+      padding: 20px;
+    }
+    #pwaInstallSheet.open { display: flex; }
+    .pwa-sheet-card {
+      width: 100%;
+      max-width: 360px;
+      background: #ffffff;
+      border: 1px solid rgba(26, 25, 24, 0.1);
+      border-radius: 16px;
+      padding: 24px 22px 20px;
+      box-shadow: 0 20px 48px rgba(26, 25, 24, 0.24);
+      text-align: center;
+    }
+    .pwa-sheet-badge {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 44px;
+      height: 44px;
+      border-radius: 12px;
+      background: #a50034;
+      color: #ffffff;
+      font-size: 14px;
+      font-weight: 800;
+      margin-bottom: 12px;
+      box-shadow: 0 6px 14px rgba(165, 0, 52, 0.26);
+    }
+    .pwa-sheet-title {
+      font-size: 16.5px;
+      font-weight: 800;
+      color: #1a1918;
+      margin-bottom: 6px;
+      letter-spacing: -0.3px;
+    }
+    .pwa-sheet-desc {
+      font-size: 12.5px;
+      color: #66615b;
+      line-height: 1.55;
+      margin-bottom: 18px;
+      word-break: keep-all;
+    }
+    .pwa-sheet-actions {
+      display: flex;
+      gap: 8px;
+    }
+    .pwa-sheet-btn {
+      flex: 1;
+      padding: 11px 12px;
+      border-radius: 9px;
+      border: none;
+      font-family: inherit;
+      font-size: 13.5px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    .pwa-sheet-btn.cancel {
+      background: #ebe7e0;
+      color: #4a4642;
+    }
+    .pwa-sheet-btn.install {
+      background: #a50034;
+      color: #ffffff;
+    }
+    .pwa-sheet-btn.install:hover { background: #89002b; }
   </style>
 </head>
 <body>
@@ -178,6 +252,18 @@
     allow="clipboard-write; clipboard-read"
     allowfullscreen
   ></iframe>
+
+  <div id="pwaInstallSheet" role="dialog" aria-modal="true" aria-labelledby="pwaSheetTitle">
+    <div class="pwa-sheet-card">
+      <div class="pwa-sheet-badge">HiP</div>
+      <div id="pwaSheetTitle" class="pwa-sheet-title">What's Ye PC 앱 설치</div>
+      <div class="pwa-sheet-desc">아래 버튼을 누르면 크롬 앱 설치 창이 열리며,<br>바탕화면과 작업표시줄에 전용 앱으로 설치됩니다.</div>
+      <div class="pwa-sheet-actions">
+        <button type="button" id="pwaSheetCancelBtn" class="pwa-sheet-btn cancel">닫기</button>
+        <button type="button" id="pwaSheetInstallBtn" class="pwa-sheet-btn install">지금 PC에 설치</button>
+      </div>
+    </div>
+  </div>
 
   <script>
     (function () {
@@ -223,10 +309,107 @@
 
       frame.src = queryString ? (GAS_EXEC_URL + '?' + queryString) : GAS_EXEC_URL;
 
-      // 안드로이드 하단 뒤로가기 버튼 앱 내부 제어
+      // 안드로이드 하단 뒤로가기 버튼 앱 내부 제어 및 PC PWA 설치 브릿지
       // 매 사용자 이동(탭 전환·모달·관리자 진입)마다 실제 History 단계를 쌓아 연속 뒤로가기를 네이티브 앱처럼 처리
       let appWindow = null;
       let historyDepth = 0;
+      let deferredInstallPrompt = null;
+      const pwaSheet = document.getElementById('pwaInstallSheet');
+      const pwaSheetCancelBtn = document.getElementById('pwaSheetCancelBtn');
+      const pwaSheetInstallBtn = document.getElementById('pwaSheetInstallBtn');
+
+      function isStandaloneMode() {
+        try {
+          return window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
+        } catch (e) {
+          return false;
+        }
+      }
+
+      function postToApp(payload) {
+        const targetWin = appWindow || (frame && frame.contentWindow);
+        if (targetWin) {
+          try { targetWin.postMessage(payload, '*'); } catch (e) {}
+        }
+      }
+
+      function syncPwaStatus() {
+        postToApp({
+          type: 'HIP_PWA_STATUS',
+          canInstall: !!deferredInstallPrompt,
+          isStandalone: isStandaloneMode()
+        });
+      }
+
+      if ('serviceWorker' in navigator) {
+        window.addEventListener('load', function () {
+          navigator.serviceWorker.register('./sw.js').catch(function () {});
+        });
+      }
+
+      function isMobileBrowser() {
+        const ua = navigator.userAgent || navigator.vendor || window.opera || '';
+        if (/Android|iPhone|iPad|iPod|Mobile|Windows Phone/i.test(ua)) return true;
+        if (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1) return true;
+        return false;
+      }
+
+      window.addEventListener('beforeinstallprompt', function (e) {
+        if (isMobileBrowser()) return;
+        e.preventDefault();
+        deferredInstallPrompt = e;
+        syncPwaStatus();
+      });
+
+      window.addEventListener('appinstalled', function () {
+        deferredInstallPrompt = null;
+        if (pwaSheet) pwaSheet.classList.remove('open');
+        postToApp({ type: 'HIP_PWA_INSTALLED' });
+        syncPwaStatus();
+      });
+
+      async function triggerNativePwaInstall(fromTopGesture) {
+        if (!deferredInstallPrompt) {
+          if (pwaSheet) pwaSheet.classList.remove('open');
+          postToApp({ type: 'HIP_PWA_FALLBACK_GUIDE' });
+          return;
+        }
+        try {
+          const promptEvt = deferredInstallPrompt;
+          await promptEvt.prompt();
+          const choice = await promptEvt.userChoice;
+          if (pwaSheet) pwaSheet.classList.remove('open');
+          if (choice && choice.outcome === 'accepted') {
+            deferredInstallPrompt = null;
+            postToApp({ type: 'HIP_PWA_INSTALLED' });
+          }
+          syncPwaStatus();
+        } catch (err) {
+          if (!fromTopGesture && pwaSheet) {
+            // 크로스오리진 iframe 클릭에서는 최상위 제스처가 필요하므로 최상위 확인 버튼 표시
+            pwaSheet.classList.add('open');
+          } else {
+            if (pwaSheet) pwaSheet.classList.remove('open');
+            postToApp({ type: 'HIP_PWA_FALLBACK_GUIDE' });
+          }
+        }
+      }
+
+      if (pwaSheetCancelBtn) {
+        pwaSheetCancelBtn.addEventListener('click', function () {
+          if (pwaSheet) pwaSheet.classList.remove('open');
+        });
+      }
+      if (pwaSheet) {
+        pwaSheet.addEventListener('click', function (e) {
+          if (e.target === pwaSheet) pwaSheet.classList.remove('open');
+        });
+      }
+      if (pwaSheetInstallBtn) {
+        pwaSheetInstallBtn.addEventListener('click', function () {
+          triggerNativePwaInstall(true);
+        });
+      }
 
       function pushStep(guardOnly) {
         if (guardOnly && historyDepth > 0) return;
@@ -246,10 +429,7 @@
 
       window.addEventListener('popstate', function (event) {
         historyDepth = (event && event.state && typeof event.state.hipDepth === 'number') ? event.state.hipDepth : 0;
-        const targetWin = appWindow || (frame && frame.contentWindow);
-        if (targetWin) {
-          try { targetWin.postMessage({ type: 'HIP_BACK_PRESS' }, '*'); } catch (e) {}
-        }
+        postToApp({ type: 'HIP_BACK_PRESS' });
       });
 
       window.addEventListener('message', function (event) {
@@ -269,8 +449,12 @@
           writeStore(STORAGE_KEY_UID, event.data.uid ? String(event.data.uid) : '');
         } else if (event.data.type === 'HIP_ENSURE_GUARD' || event.data.type === 'HIP_APP_READY') {
           pushStep(true);
+          syncPwaStatus();
         } else if (event.data.type === 'HIP_PUSH_HISTORY') {
           pushStep(false);
+        } else if (event.data.type === 'HIP_PWA_INSTALL_REQUEST') {
+          postToApp({ type: 'HIP_PWA_INSTALL_ACK' });
+          triggerNativePwaInstall(false);
         }
       });
     })();

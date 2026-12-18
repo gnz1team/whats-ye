@@ -223,8 +223,37 @@
 
       frame.src = queryString ? (GAS_EXEC_URL + '?' + queryString) : GAS_EXEC_URL;
 
+      // 안드로이드 하단 뒤로가기 버튼 앱 내부 제어
+      // 매 사용자 이동(탭 전환·모달·관리자 진입)마다 실제 History 단계를 쌓아 연속 뒤로가기를 네이티브 앱처럼 처리
+      let appWindow = null;
+      let historyDepth = 0;
+
+      function pushStep(guardOnly) {
+        if (guardOnly && historyDepth > 0) return;
+        try {
+          historyDepth++;
+          window.history.pushState({ hipDepth: historyDepth, t: Date.now() }, '', window.location.href);
+        } catch (e) {}
+      }
+
+      try {
+        window.history.replaceState({ hipDepth: 0 }, '', window.location.href);
+      } catch (e) {}
+
+      window.addEventListener('pointerdown', function () {
+        pushStep(true);
+      }, { passive: true });
+
+      window.addEventListener('popstate', function (event) {
+        historyDepth = (event && event.state && typeof event.state.hipDepth === 'number') ? event.state.hipDepth : 0;
+        const targetWin = appWindow || (frame && frame.contentWindow);
+        if (targetWin) {
+          try { targetWin.postMessage({ type: 'HIP_BACK_PRESS' }, '*'); } catch (e) {}
+        }
+      });
+
       window.addEventListener('message', function (event) {
-        if (!event || !event.data || event.data.type !== 'HIP_AUTH_SYNC') return;
+        if (!event || !event.data || !event.data.type) return;
         const origin = (event.origin || '').toLowerCase();
         const isTrustedGoogleOrigin =
           origin.endsWith('.googleusercontent.com') ||
@@ -233,8 +262,16 @@
           origin.startsWith('http://localhost');
         if (!isTrustedGoogleOrigin) return;
 
-        writeStore(STORAGE_KEY_AUTO, event.data.auto ? String(event.data.auto) : '');
-        writeStore(STORAGE_KEY_UID, event.data.uid ? String(event.data.uid) : '');
+        if (event.source) appWindow = event.source;
+
+        if (event.data.type === 'HIP_AUTH_SYNC') {
+          writeStore(STORAGE_KEY_AUTO, event.data.auto ? String(event.data.auto) : '');
+          writeStore(STORAGE_KEY_UID, event.data.uid ? String(event.data.uid) : '');
+        } else if (event.data.type === 'HIP_ENSURE_GUARD' || event.data.type === 'HIP_APP_READY') {
+          pushStep(true);
+        } else if (event.data.type === 'HIP_PUSH_HISTORY') {
+          pushStep(false);
+        }
       });
     })();
   </script>

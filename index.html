@@ -310,6 +310,24 @@
       const GAS_EXEC_URL = 'https://script.google.com/macros/s/AKfycbwD4Q6uJ5qASFP3ooMYFDVT9gDy3rgxa5FnwdlyvbaiUHHYTzJdDeCKX1xi19VnXM2Lxw/exec';
       const STORAGE_KEY_AUTO = 'hip_gh_auto_token';
       const STORAGE_KEY_UID = 'hip_gh_saved_uid';
+      const STORAGE_KEY_FILTER_PREFIX = 'hip_gh_last_filter_';
+
+      function readFilterStore(uid) {
+        if (!uid) return null;
+        try {
+          const raw = window.localStorage.getItem(STORAGE_KEY_FILTER_PREFIX + uid);
+          return raw ? JSON.parse(raw) : null;
+        } catch (e) { return null; }
+      }
+      function writeFilterStore(uid, region, branch) {
+        if (!uid) return;
+        try {
+          window.localStorage.setItem(STORAGE_KEY_FILTER_PREFIX + uid, JSON.stringify({
+            region: region || '',
+            branch: branch || ''
+          }));
+        } catch (e) {}
+      }
 
       function readStore(key) {
         try { return window.localStorage.getItem(key) || ''; } catch (e) { return ''; }
@@ -353,6 +371,7 @@
       // 매 사용자 이동(탭 전환·모달·관리자 진입)마다 실제 History 단계를 쌓아 연속 뒤로가기를 네이티브 앱처럼 처리
       let appWindow = null;
       let historyDepth = 0;
+      let exitArmedUntil = 0;
       let deferredInstallPrompt = null;
       const pwaSheet = document.getElementById('pwaInstallSheet');
       const pwaSheetCancelBtn = document.getElementById('pwaSheetCancelBtn');
@@ -469,6 +488,11 @@
 
       window.addEventListener('popstate', function (event) {
         historyDepth = (event && event.state && typeof event.state.hipDepth === 'number') ? event.state.hipDepth : 0;
+        if (Date.now() <= exitArmedUntil) {
+          exitArmedUntil = 0;
+          try { window.history.go(-(historyDepth + 1)); } catch (e) {}
+          return;
+        }
         postToApp({ type: 'HIP_BACK_PRESS' });
       });
 
@@ -487,11 +511,30 @@
         if (event.data.type === 'HIP_AUTH_SYNC') {
           writeStore(STORAGE_KEY_AUTO, event.data.auto ? String(event.data.auto) : '');
           writeStore(STORAGE_KEY_UID, event.data.uid ? String(event.data.uid) : '');
+        } else if (event.data.type === 'HIP_FILTER_SYNC') {
+          writeFilterStore(
+            event.data.uid ? String(event.data.uid) : '',
+            event.data.region ? String(event.data.region) : '',
+            event.data.branch ? String(event.data.branch) : ''
+          );
         } else if (event.data.type === 'HIP_ENSURE_GUARD' || event.data.type === 'HIP_APP_READY') {
           pushStep(true);
           syncPwaStatus();
+          const savedUidForFilter = readStore(STORAGE_KEY_UID);
+          const savedFilter = readFilterStore(savedUidForFilter);
+          if (savedUidForFilter && savedFilter) {
+            postToApp({
+              type: 'HIP_FILTER_RESTORE',
+              uid: savedUidForFilter,
+              region: savedFilter.region || '',
+              branch: savedFilter.branch || ''
+            });
+          }
         } else if (event.data.type === 'HIP_PUSH_HISTORY') {
           pushStep(false);
+        } else if (event.data.type === 'HIP_ARM_EXIT') {
+          const dur = Number(event.data.durationMs) || 2200;
+          exitArmedUntil = Date.now() + dur;
         } else if (event.data.type === 'HIP_PWA_INSTALL_REQUEST') {
           postToApp({ type: 'HIP_PWA_INSTALL_ACK' });
           triggerNativePwaInstall(false);
